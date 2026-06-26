@@ -1,8 +1,8 @@
 package sifive.fpgashells.devices.xilinx.xilinxvc709mig
 
-import Chisel._
+import chisel3._
 import org.chipsalliance.cde.config._
-import freechips.rocketchip.subsystem.BaseSubsystem
+import freechips.rocketchip.subsystem.{BaseSubsystem, MBUS}
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp, AddressRange}
 import freechips.rocketchip.tilelink.{TLWidthWidget}
 
@@ -13,6 +13,7 @@ trait HasMemoryXilinxVC709MIG { this: BaseSubsystem =>
 
   val xilinxvc709mig = LazyModule(new XilinxVC709MIG(p(MemoryXilinxDDRKey)))
 
+  private val mbus = locateTLBusWrapper(MBUS)
   mbus.coupleTo("xilinxvc709mig") { xilinxvc709mig.node := TLWidthWidget(mbus.beatBytes) := _ }
 }
 

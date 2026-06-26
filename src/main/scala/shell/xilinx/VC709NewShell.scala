@@ -1,14 +1,16 @@
 package sifive.fpgashells.shell.xilinx
 
 import chisel3._
-import chisel3.experimental.IO
+import chisel3.experimental.dataview._
 import org.chipsalliance.cde.config._
 import freechips.rocketchip.diplomacy._
+import freechips.rocketchip.prci._
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util.SyncResetSynchronizerShiftReg
 import sifive.fpgashells.clocks._
 import sifive.fpgashells.shell._
 import sifive.fpgashells.ip.xilinx._
+import sifive.fpgashells.ip.xilinx.vc709mig._
 import sifive.blocks.devices.chiplink._
 import sifive.fpgashells.devices.xilinx.xilinxvc709mig._
 
@@ -70,26 +72,6 @@ class ButtonVC709ShellPlacer(val shell: VC709Shell, val shellInput: ButtonShellI
   def place(designInput: ButtonDesignInput) = new ButtonVC709PlacedOverlay(shell, valName.name, designInput, shellInput)
 }
 
-class PMBusVC709PlacedOverlay(val shell: VC709Shell, name: String, val designInput: PMBusDesignInput, val shellInput: PMBusShellInput)
-  extends PMBusXilinxPlacedOverlay(name, designInput, shellInput)
-{
-  shell { InModuleBody {
-    val packagePinsWithPackageIOs = Seq(("AW37", IOPin(io.clk)),  // PMBus clk  AW37
-                                        ("AY39", IOPin(io.data))) // PMBus data AY39
-                                                                  // Leave PMBus alert unconfigured
-
-    packagePinsWithPackageIOs foreach { case (pin, io) => {
-      shell.xdc.addPackagePin(io, pin)
-      shell.xdc.addIOStandard(io, "LVCMOS18")
-    } }
-  } }
-}
-
-class PMBusVC709ShellPlacer(val shell: VC709Shell, val shellInput: PMBusShellInput)(implicit val valName: ValName)
-  extends PMBusShellPlacer[VC709Shell] {
-  def place(designInput: PMBusDesignInput) = new PMBusVC709PlacedOverlay(shell, valName.name, designInput, shellInput)
-}
-
 class JTAGDebugBScanVC709PlacedOverlay(val shell: VC709Shell, name: String, val designInput: JTAGDebugBScanDesignInput, val shellInput: JTAGDebugBScanShellInput)
   extends JTAGDebugBScanXilinxPlacedOverlay(name, designInput, shellInput)
 class JTAGDebugBScanVC709ShellPlacer(val shell: VC709Shell, val shellInput: JTAGDebugBScanShellInput)(implicit val valName: ValName)
@@ -105,8 +87,6 @@ class DDRVC709PlacedOverlay(val shell: VC709Shell, name: String, val designInput
 
   val migParams = XilinxVC709MIGParams(address = AddressSet.misaligned(di.baseAddress, size))
   val mig = LazyModule(new XilinxVC709MIG(migParams))
-  val ioNode = BundleBridgeSource(() => mig.module.io.cloneType)
-  val topIONode = shell { ioNode.makeSink() }
   val ddrUI     = shell { ClockSourceNode(freqMHz = 200) }
   val areset    = shell { ClockSinkNode(Seq(ClockSinkParameters())) }
   areset := designInput.wrangler := ddrUI
@@ -114,20 +94,18 @@ class DDRVC709PlacedOverlay(val shell: VC709Shell, name: String, val designInput
   def overlayOutput = DDROverlayOutput(ddr = mig.node)
   def ioFactory = new XilinxVC709MIGPads(size)
 
-  InModuleBody { ioNode.bundle <> mig.module.io }
-
   shell { InModuleBody {
     require (shell.sys_clock.get.isDefined, "Use of DDRVC709PlacedOverlay depends on SysClockVC709PlacedOverlay")
     val (sys, _) = shell.sys_clock.get.get.overlayOutput.node.out(0)
     val (ui, _) = ddrUI.out(0)
     val (ar, _) = areset.in(0)
-    val port = topIONode.bundle.port
-    io <> port
+    val port = mig.module.io.port
+    io <> port.viewAsSupertype(new VC709MIGIODDR(mig.depth))
     ui.clock := port.ui_clk
     ui.reset := !port.mmcm_locked || port.ui_clk_sync_rst
     port.sys_clk_i := sys.clock.asUInt
     port.sys_rst := sys.reset // pllReset
-    port.aresetn := !ar.reset
+    port.aresetn := !(ar.reset.asBool)
   } }
 
   shell.sdc.addGroup(clocks = Seq("clk_pll_i"))
@@ -149,7 +127,6 @@ abstract class VC709Shell()(implicit p: Parameters) extends Series7Shell
   val switch    = Seq.tabulate(8)(i => Overlay(SwitchOverlayKey, new SwitchVC709ShellPlacer(this, SwitchShellInput(number = i))(valName = ValName(s"switch_$i"))))
   val button    = Seq.tabulate(5)(i => Overlay(ButtonOverlayKey, new ButtonVC709ShellPlacer(this, ButtonShellInput(number = i))(valName = ValName(s"button_$i"))))
   val ddr       = Overlay(DDROverlayKey, new DDRVC709ShellPlacer(this, DDRShellInput()))
-  val pmbus     = Overlay(PMBusOverlayKey, new PMBusVC709ShellPlacer(this, PMBusShellInput(index = 0))(valName = ValName(s"pmbus")))
   val jtagBScan = Overlay(JTAGDebugBScanOverlayKey, new JTAGDebugBScanVC709ShellPlacer(this, JTAGDebugBScanShellInput()))
 }
 
